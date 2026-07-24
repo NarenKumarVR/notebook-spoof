@@ -1,11 +1,15 @@
-"""RAG QA chain using a local Ollama LLM."""
+"""RAG QA chain using a local Ollama LLM (plus a Groq-backed variant for the public demo API)."""
 
+import os
 from typing import List, Tuple
 
 import requests
 
 _DEFAULT_MODEL = "llama3.2"
 _OLLAMA_URL = "http://localhost:11434/api/generate"
+
+_GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+_GROQ_MODEL = "llama-3.1-8b-instant"
 
 _SYSTEM_PROMPT = (
     "You are a helpful assistant that answers questions strictly based on "
@@ -71,6 +75,46 @@ def rag_answer(
     """
     chunks = [chunk for chunk, _ in context_results]
     answer = ask_ollama(question, chunks, model=model, ollama_url=ollama_url)
+    return answer, chunks
+
+
+def ask_groq(question: str, context_chunks: List[str], model: str = _GROQ_MODEL) -> str:
+    """Send the question + retrieved context to Groq's hosted Llama and return the answer."""
+    api_key = os.getenv("GROQ_API_KEY", "")
+    if not api_key:
+        return "Demo server is misconfigured (missing GROQ_API_KEY)."
+
+    prompt = _build_prompt(question, context_chunks)
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.2,
+    }
+    headers = {"Authorization": f"Bearer {api_key}"}
+    try:
+        response = requests.post(_GROQ_URL, json=payload, headers=headers, timeout=60)
+        response.raise_for_status()
+        data = response.json()
+        return data["choices"][0]["message"]["content"].strip()
+    except requests.exceptions.Timeout:
+        return "The model request timed out — please try again."
+    except requests.exceptions.HTTPError as exc:
+        return f"Groq returned an error: {exc}"
+    except (KeyError, IndexError, ValueError):
+        return "Received an unexpected response from the model."
+
+
+def rag_answer_groq(
+    question: str,
+    context_results: List[Tuple[str, float]],
+    model: str = _GROQ_MODEL,
+) -> Tuple[str, List[str]]:
+    """Groq-backed variant of rag_answer, used by the public demo API."""
+    chunks = [chunk for chunk, _ in context_results]
+    answer = ask_groq(question, chunks, model=model)
     return answer, chunks
 
 
